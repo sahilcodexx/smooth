@@ -114,6 +114,7 @@ export const prerender = false;
           neonAuthUrl + '/get-session?neon_auth_session_verifier=' + encodeURIComponent(verifier);
 
         let user;
+        let sessionToken = null;
         let lastStatus = 0;
         let lastBody = '';
         try {
@@ -125,6 +126,7 @@ export const prerender = false;
           lastBody = await res.text();
           const data = JSON.parse(lastBody || 'null');
           user = data?.user ?? data?.data?.user ?? null;
+          sessionToken = data?.session?.token ?? data?.data?.session?.token ?? null;
         } catch (err) {
           fail('Could not reach the auth service: ' + err);
           return;
@@ -148,7 +150,7 @@ export const prerender = false;
             method: 'POST',
             credentials: 'include',
             headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-            body: JSON.stringify({ id: user.id, email: user.email }),
+            body: JSON.stringify({ sessionToken, verifier }),
           });
           const data = await res.json();
           if (!res.ok || !data?.token) {

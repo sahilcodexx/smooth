@@ -40,24 +40,62 @@ export async function initAuthTables() {
   await sql`CREATE INDEX IF NOT EXISTS idx_sessions_token_expires ON sessions (token, expires_at);`;
   await sql`CREATE INDEX IF NOT EXISTS idx_posts_user_created_at ON posts (user_id, created_at DESC);`;
 
-  // Self-creating user_id relation on the posts table
+  // Self-creating user_id relation and metadata columns on the posts table
   try {
     await sql`
       ALTER TABLE posts ADD COLUMN IF NOT EXISTS user_id TEXT REFERENCES users(id) ON DELETE CASCADE;
     `;
+    await sql`
+      ALTER TABLE posts ADD COLUMN IF NOT EXISTS pinned BOOLEAN NOT NULL DEFAULT FALSE;
+    `;
+    await sql`
+      ALTER TABLE posts ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP;
+    `;
+    await sql`
+      ALTER TABLE posts ADD COLUMN IF NOT EXISTS tags TEXT[] NOT NULL DEFAULT '{}';
+    `;
+    await sql`
+      ALTER TABLE posts ADD COLUMN IF NOT EXISTS share_slug TEXT UNIQUE;
+    `;
   } catch (err) {
-    console.error("Error adding user_id relation to posts table:", err);
+    console.error("Error adding columns to posts table:", err);
   }
 
   isInitialized = true;
 }
 
+const PBKDF2_ITERATIONS = 210_000;
+const LEGACY_PBKDF2_ITERATIONS = 1_000;
+export const SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60; // 30 days
+
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString("hex");
   const hash = crypto
-    .pbkdf2Sync(password, salt, 1000, 64, "sha512")
+    .pbkdf2Sync(password, salt, PBKDF2_ITERATIONS, 64, "sha512")
     .toString("hex");
-  return `${salt}:${hash}`;
+  return `pbkdf2_sha512$${PBKDF2_ITERATIONS}$${salt}$${hash}`;
+}
+
+export function needsPasswordRehash(storedHash: string): boolean {
+  return !storedHash.startsWith(`pbkdf2_sha512$${PBKDF2_ITERATIONS}$`);
+}
+
+export function parseCookies(
+  cookieHeader: string | null,
+): Record<string, string> {
+  const cookies: Record<string, string> = {};
+  if (!cookieHeader) return cookies;
+
+  for (const part of cookieHeader.split(";")) {
+    const trimmed = part.trim();
+    const eqIndex = trimmed.indexOf("=");
+    if (eqIndex <= 0) continue;
+    const key = trimmed.slice(0, eqIndex).trim();
+    const value = trimmed.slice(eqIndex + 1).trim();
+    cookies[key] = value;
+  }
+
+  return cookies;
 }
 
 function wantsSecureCookie(requestUrl?: string): boolean {
@@ -99,15 +137,46 @@ export function clearSessionCookie(
 
 export function verifyPassword(password: string, storedHash: string): boolean {
   try {
-    const [salt, hash] = storedHash.split(":");
+    let iterations = LEGACY_PBKDF2_ITERATIONS;
+    let salt: string | undefined;
+    let hash: string | undefined;
+
+    if (storedHash.startsWith("pbkdf2_sha512$")) {
+      const parts = storedHash.split("$");
+      if (parts.length !== 4) return false;
+      iterations = Number.parseInt(parts[1], 10);
+      salt = parts[2];
+      hash = parts[3];
+      if (!Number.isFinite(iterations) || iterations <= 0) return false;
+    } else {
+      [salt, hash] = storedHash.split(":");
+    }
+
     if (!salt || !hash) return false;
-    const checkHash = crypto
-      .pbkdf2Sync(password, salt, 1000, 64, "sha512")
-      .toString("hex");
-    return hash === checkHash;
-  } catch (err) {
+    const expected = Buffer.from(hash, "hex");
+    const actual = crypto.pbkdf2Sync(password, salt, iterations, 64, "sha512");
+    if (expected.length !== actual.length) return false;
+    return crypto.timingSafeEqual(expected, actual);
+  } catch {
     return false;
   }
+}
+
+export async function createSession(
+  sql: ReturnType<typeof neon>,
+  userId: string,
+): Promise<{ token: string; maxAge: number }> {
+  const token = crypto.randomBytes(32).toString("hex");
+  const sessionId = crypto.randomUUID();
+  const maxAge = SESSION_MAX_AGE_SECONDS;
+  const expiresAt = new Date(Date.now() + maxAge * 1000);
+
+  await sql`
+    INSERT INTO sessions (id, user_id, token, expires_at)
+    VALUES (${sessionId}, ${userId}, ${token}, ${expiresAt});
+  `;
+
+  return { token, maxAge };
 }
 
 export async function getSessionUser(
@@ -115,9 +184,7 @@ export async function getSessionUser(
 ): Promise<User | null> {
   if (!cookieHeader) return null;
 
-  const cookies = Object.fromEntries(
-    cookieHeader.split(";").map((c) => c.trim().split("=")),
-  );
+  const cookies = parseCookies(cookieHeader);
 
   // 1) Fast path: prefer our local app session (no cross-origin network call)
   const token = cookies["session_token"];
@@ -205,27 +272,20 @@ export async function provisionSession(
     `;
   }
 
-  const token = crypto.randomBytes(32).toString("hex");
-  const sessionId = crypto.randomUUID();
-  const maxAge = 30 * 24 * 60 * 60; // 30 days
-  const expiresAt = new Date(Date.now() + maxAge * 1000);
-
-  await sql`
-    INSERT INTO sessions (id, user_id, token, expires_at)
-    VALUES (${sessionId}, ${userId}, ${token}, ${expiresAt});
-  `;
+  const { token, maxAge } = await createSession(sql, userId);
 
   return { token, maxAge, userId, email };
 }
 
 /**
  * Resolve a Neon Auth (Better Auth) session server-side by forwarding the
- * browser's cookie header, plus the one-shot verifier Neon appends to the
- * OAuth callback URL.
+ * browser's cookie header and/or session bearer token, plus the one-shot
+ * verifier Neon appends to the OAuth callback URL.
  */
 export async function resolveNeonSession(
   cookieHeader: string | null,
   verifier: string | null,
+  sessionToken?: string | null,
 ): Promise<{ id: string; email: string } | null> {
   const authUrl =
     import.meta.env.NEON_AUTH_BASE_URL || process.env.NEON_AUTH_BASE_URL;
@@ -235,12 +295,17 @@ export async function resolveNeonSession(
     const url = new URL(`${authUrl}/get-session`);
     if (verifier) url.searchParams.set("neon_auth_session_verifier", verifier);
 
-    const res = await fetch(url.toString(), {
-      headers: {
-        Accept: "application/json",
-        ...(cookieHeader ? { Cookie: cookieHeader } : {}),
-      },
-    });
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+    };
+    if (sessionToken) {
+      headers.Authorization = `Bearer ${sessionToken}`;
+    }
+    if (cookieHeader) {
+      headers.Cookie = cookieHeader;
+    }
+
+    const res = await fetch(url.toString(), { headers });
     if (!res.ok) return null;
 
     const data = await res.json();

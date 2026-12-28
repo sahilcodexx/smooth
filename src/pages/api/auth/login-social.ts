@@ -1,25 +1,26 @@
 import type { APIRoute } from 'astro';
-import { buildSessionCookie, provisionSession } from '../../../lib/auth';
+import { buildSessionCookie, provisionSession, resolveNeonSession } from '../../../lib/auth';
 
 export const prerender = false;
 
 export const POST: APIRoute = async ({ request }) => {
   try {
-    const data = await request.json();
-    const { email, id } = data;
+    const data = await request.json().catch(() => ({}));
+    const sessionToken = typeof data?.sessionToken === 'string' ? data.sessionToken : null;
+    const verifier = typeof data?.verifier === 'string' ? data.verifier : null;
+    const cookieHeader = request.headers.get('Cookie');
 
-    if (!email || !id) {
-      return new Response(JSON.stringify({ error: 'Email and ID are required' }), {
-        status: 400,
-        headers: { 'Content-Type': 'application/json' }
-      });
+    // Never trust client-supplied { id, email } directly: always verify against Neon Auth.
+    const verifiedUser = await resolveNeonSession(cookieHeader, verifier, sessionToken);
+    if (!verifiedUser) {
+      return new Response(
+        JSON.stringify({ error: 'Unauthorized: could not verify social session.' }),
+        { status: 401, headers: { 'Content-Type': 'application/json' } }
+      );
     }
 
-    // Register-if-missing + mint a 30-day first-party session.
-    const { token, maxAge, userId, email: normEmail } = await provisionSession({
-      id,
-      email
-    });
+    // Register-if-missing + mint a 30-day first-party session for the verified identity.
+    const { token, maxAge, userId, email: normEmail } = await provisionSession(verifiedUser);
 
     return new Response(
       JSON.stringify({ success: true, user: { id: userId, email: normEmail } }),

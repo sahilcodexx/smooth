@@ -109,14 +109,17 @@ export function AuthCard({ neonAuthUrl }: { neonAuthUrl?: string }) {
     }
   };
 
-  const syncSocialSession = async (user: { id: string; email: string }) => {
+  const syncSocialSession = async (
+    sessionToken: string | null,
+    verifier: string | null,
+  ) => {
     const syncResponse = await fetch("/api/auth/login-social", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       credentials: "include",
       body: JSON.stringify({
-        email: user.email,
-        id: user.id,
+        sessionToken,
+        verifier,
       }),
     });
 
@@ -181,6 +184,8 @@ export function AuthCard({ neonAuthUrl }: { neonAuthUrl?: string }) {
         const data = await response.json();
         // Better Auth returns { user, session } or null
         const user = data?.user ?? data?.data?.user;
+        const sessionToken =
+          data?.session?.token ?? data?.data?.session?.token ?? null;
         if (!user?.email || !user?.id) {
           if (oauthPending) {
             sessionStorage.removeItem("neon_oauth_pending");
@@ -193,7 +198,7 @@ export function AuthCard({ neonAuthUrl }: { neonAuthUrl?: string }) {
 
         sessionStorage.removeItem("neon_oauth_pending");
         setLoading(true);
-        await syncSocialSession({ id: user.id, email: user.email });
+        await syncSocialSession(sessionToken, verifier);
       } catch (err: any) {
         console.error("Error checking Neon Auth session on mount:", err);
         sessionStorage.removeItem("neon_oauth_pending");

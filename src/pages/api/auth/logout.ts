@@ -1,6 +1,6 @@
 import type { APIRoute } from 'astro';
 import { neon } from '@neondatabase/serverless';
-import { clearSessionCookie } from '../../../lib/auth';
+import { clearSessionCookie, parseCookies } from '../../../lib/auth';
 
 export const prerender = false;
 
@@ -32,9 +32,7 @@ export const POST: APIRoute = async ({ request }) => {
       }
 
       // 2. Terminate local custom session if present
-      const cookies = Object.fromEntries(
-        cookieHeader.split(';').map(c => c.trim().split('='))
-      );
+      const cookies = parseCookies(cookieHeader);
       const token = cookies['session_token'];
       
       if (token) {
