@@ -35,9 +35,10 @@ if (!post) {
   return Astro.redirect('/');
 }
 
-// Convert markdown to HTML on the server
+// Convert markdown to HTML on the server and sanitize before rendering
 import { marked } from 'marked';
-const htmlContent = marked(post.content);
+import { sanitizeHtml } from '../../lib/sanitize';
+const htmlContent = sanitizeHtml(await marked.parse(post.content));
 const rawText = post.content ? post.content.replace(/<[^>]*>?/gm, '').trim() : '';
 const wordCount = rawText ? rawText.split(/\s+/).length : 0;
 const readTime = Math.max(1, Math.ceil(wordCount / 200));
