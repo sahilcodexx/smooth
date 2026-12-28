@@ -1,46 +1,139 @@
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import { motion, AnimatePresence } from "motion/react";
-import { X, Download, Copy, Check, Sparkles } from "lucide-react";
+import { X, Download, Copy, Check, Link2 } from "lucide-react";
 import { toPng } from "html-to-image";
+import { formatDisplayTitle, stripMarkdownLine } from "../lib/title";
 
 interface ShareCardModalProps {
   isOpen: boolean;
   onClose: () => void;
+  postId?: string;
+  shareSlug?: string | null;
+  isGuest?: boolean;
   title: string;
   content: string;
   author?: string;
+  onShareSlugChange?: (postId: string, slug: string | null) => void;
 }
+
+const THEMES = {
+  dark: {
+    label: "Dark",
+    swatch: "bg-[#111113] border-zinc-700",
+    bg: "bg-[#0e0e10]",
+    border: "border-zinc-800/90",
+    text: "text-zinc-100",
+    muted: "text-zinc-400",
+    rule: "border-zinc-800/80",
+  },
+  paper: {
+    label: "Paper",
+    swatch: "bg-[#faf8f4] border-zinc-300",
+    bg: "bg-[#faf8f4]",
+    border: "border-zinc-200",
+    text: "text-zinc-900",
+    muted: "text-zinc-600",
+    rule: "border-zinc-200",
+  },
+  sepia: {
+    label: "Sepia",
+    swatch: "bg-[#f2ebe1] border-[#d6cbb9]",
+    bg: "bg-[#f2ebe1]",
+    border: "border-[#e0d5c4]",
+    text: "text-[#2c241d]",
+    muted: "text-[#6b5d4f]",
+    rule: "border-[#ded2c0]",
+  },
+  midnight: {
+    label: "Midnight",
+    swatch: "bg-[#0b1020] border-slate-700",
+    bg: "bg-[#0b1020]",
+    border: "border-slate-800",
+    text: "text-slate-100",
+    muted: "text-slate-400",
+    rule: "border-slate-800/90",
+  },
+} as const;
+
+type ThemeKey = keyof typeof THEMES;
 
 export function ShareCardModal({
   isOpen,
   onClose,
+  postId,
+  shareSlug: initialShareSlug = null,
+  isGuest = false,
   title,
-  content,
-  author = "unmindful writer",
+  content: initialContent,
+  author = "guest",
+  onShareSlugChange,
 }: ShareCardModalProps) {
-  const [theme, setTheme] = useState<"dark" | "sepia" | "light" | "midnight">(
-    "dark",
-  );
-  const [copied, setCopied] = useState(false);
+  const [theme, setTheme] = useState<ThemeKey>("dark");
+  const [copiedImage, setCopiedImage] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [linkError, setLinkError] = useState("");
   const [isExporting, setIsExporting] = useState(false);
+  const [isSharingLink, setIsSharingLink] = useState(false);
+  const [loadedContent, setLoadedContent] = useState(initialContent);
+  const [shareSlug, setShareSlug] = useState<string | null>(initialShareSlug);
   const cardRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setShareSlug(initialShareSlug);
+    setLinkError("");
+    setCopiedLink(false);
+    setCopiedImage(false);
+  }, [postId, initialShareSlug, isOpen]);
+
+  useEffect(() => {
+    setLoadedContent(initialContent);
+    if (!isOpen || isGuest || !postId || initialContent) return;
+    let active = true;
+    fetch(`/api/posts?id=${encodeURIComponent(postId)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data?.post?.content) {
+          setLoadedContent(data.post.content);
+        }
+        if (active && data?.post?.share_slug) {
+          setShareSlug(data.post.share_slug);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isOpen, isGuest, postId, initialContent]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
-  // Clean markdown tags & excess HTML
-  const cleanBody = content
-    .replace(/<[^>]*>?/gm, "")
-    .replace(/[#*`_]/g, "")
-    .trim();
+  const displayTitle = formatDisplayTitle(title, loadedContent);
+  const rawLines = (loadedContent || "")
+    .split("\n")
+    .map(stripMarkdownLine)
+    .filter(Boolean);
 
-  // Determine primary display text (prefer body if available, fallback to title)
-  const isTitleOnly = !cleanBody || cleanBody === title;
-  const displayTitle = title.trim();
-  const displayExcerpt = isTitleOnly
-    ? ""
-    : cleanBody.length > 220
-      ? cleanBody.slice(0, 220) + "..."
-      : cleanBody;
+  // Skip the first line if it matches/duplicates the heading so the card never repeats itself
+  const bodyLines =
+    rawLines.length > 0 &&
+    (rawLines[0] === displayTitle ||
+      rawLines[0].startsWith(displayTitle) ||
+      displayTitle.startsWith(rawLines[0]))
+      ? rawLines.slice(1)
+      : rawLines;
+
+  const joinedBody = bodyLines.join(" ").trim();
+  const displayExcerpt =
+    joinedBody.length > 260 ? joinedBody.slice(0, 260).trim() + "…" : joinedBody;
 
   const handleDownload = async () => {
     if (!cardRef.current) return;
@@ -51,7 +144,12 @@ export function ShareCardModal({
         pixelRatio: 3,
       });
       const link = document.createElement("a");
-      link.download = `${(title || "post").toLowerCase().replace(/\s+/g, "-")}-card.png`;
+      const slug =
+        displayTitle
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-|-$/g, "") || "note";
+      link.download = `${slug}.png`;
       link.href = dataUrl;
       link.click();
     } catch (err) {
@@ -74,8 +172,8 @@ export function ShareCardModal({
       await navigator.clipboard.write([
         new ClipboardItem({ "image/png": blob }),
       ]);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      setCopiedImage(true);
+      setTimeout(() => setCopiedImage(false), 2000);
     } catch (err) {
       console.error("Failed to copy image:", err);
     } finally {
@@ -83,173 +181,200 @@ export function ShareCardModal({
     }
   };
 
-  const themeStyles = {
-    dark: {
-      bg: "bg-[#09090b]",
-      border: "border-zinc-800/80",
-      text: "text-zinc-100",
-      muted: "text-zinc-400",
-      radial: "from-amber-500/15 via-transparent to-transparent",
-      quoteMark: "text-amber-500/20",
-      authorBg: "bg-zinc-900 border-zinc-800 text-zinc-300",
-    },
-    sepia: {
-      bg: "bg-[#141210]",
-      border: "border-[#2b2520]",
-      text: "text-[#ede5dd]",
-      muted: "text-[#aa9e93]",
-      radial: "from-orange-500/15 via-transparent to-transparent",
-      quoteMark: "text-orange-500/20",
-      authorBg: "bg-[#211d19] border-[#362f28] text-[#d4c8bd]",
-    },
-    light: {
-      bg: "bg-[#faf8f5]",
-      border: "border-zinc-200/90",
-      text: "text-zinc-900",
-      muted: "text-zinc-600",
-      radial: "from-amber-300/30 via-transparent to-transparent",
-      quoteMark: "text-amber-600/15",
-      authorBg: "bg-white border-zinc-200 text-zinc-700 shadow-sm",
-    },
-    midnight: {
-      bg: "bg-[#060913]",
-      border: "border-blue-900/40",
-      text: "text-blue-50",
-      muted: "text-blue-300/70",
-      radial: "from-indigo-500/20 via-transparent to-transparent",
-      quoteMark: "text-indigo-400/20",
-      authorBg: "bg-blue-950/60 border-blue-900/60 text-blue-200",
-    },
+  const handleCopyLink = async () => {
+    if (isGuest) {
+      setLinkError("Sign in to share a public read-only link.");
+      return;
+    }
+    if (!postId) return;
+
+    try {
+      setIsSharingLink(true);
+      setLinkError("");
+      let slug = shareSlug;
+
+      if (!slug) {
+        const res = await fetch("/api/posts", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: postId, share: true }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.share_slug) {
+          throw new Error(data.error || "Could not create share link.");
+        }
+        slug = data.share_slug as string;
+        setShareSlug(slug);
+        onShareSlugChange?.(postId, slug);
+      }
+
+      const shareUrl = `${window.location.origin}/s/${slug}`;
+      await navigator.clipboard.writeText(shareUrl);
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 2200);
+    } catch (err: any) {
+      setLinkError(err?.message || "Failed to copy link.");
+    } finally {
+      setIsSharingLink(false);
+    }
   };
 
-  const currentTheme = themeStyles[theme];
+  const currentTheme = THEMES[theme];
 
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
+      <div
+        className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
+        onClick={onClose}
+      >
         <motion.div
-          initial={{ opacity: 0, scale: 0.95, y: 10 }}
+          initial={{ opacity: 0, scale: 0.97, y: 8 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.95, y: 10 }}
-          className="bg-zinc-900/95 border border-zinc-800 text-zinc-100 w-full max-w-lg rounded-2xl p-6 shadow-2xl flex flex-col gap-5 overflow-hidden backdrop-blur-xl"
+          exit={{ opacity: 0, scale: 0.97, y: 8 }}
+          transition={{ duration: 0.16, ease: "easeOut" }}
+          onClick={(e) => e.stopPropagation()}
+          className="bg-[#111113] border border-zinc-800 text-zinc-100 w-full max-w-[490px] rounded-2xl p-5 shadow-2xl flex flex-col gap-5"
         >
           {/* Header */}
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <div className="p-1.5 rounded-lg bg-amber-500/10 text-amber-400 border border-amber-500/20">
-                <Sparkles className="w-4 h-4" />
-              </div>
-              <h3 className="font-semibold text-sm font-sans tracking-wide">
-                Export Share Card
-              </h3>
-            </div>
+            <h3 className="font-medium text-sm text-zinc-100 tracking-tight m-0">
+              Share note
+            </h3>
             <button
+              type="button"
               onClick={onClose}
-              className="text-zinc-400 hover:text-zinc-100 transition-colors p-1.5 rounded-lg hover:bg-zinc-800"
+              aria-label="Close share dialog"
+              className="text-zinc-400 hover:text-zinc-100 transition-colors p-1 rounded-lg hover:bg-zinc-800 cursor-pointer border-0 bg-transparent"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
 
-          {/* Theme Selector */}
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-zinc-400 font-sans mr-1">Theme:</span>
-            {(["dark", "sepia", "light", "midnight"] as const).map((t) => (
-              <button
-                key={t}
-                onClick={() => setTheme(t)}
-                className={`px-3 py-1 text-xs rounded-full capitalize border transition-all ${
-                  theme === t
-                    ? "bg-zinc-100 text-zinc-950 font-medium border-zinc-100 shadow-sm"
-                    : "bg-zinc-800/60 text-zinc-400 border-zinc-700/60 hover:bg-zinc-800 hover:text-zinc-200"
-                }`}
-              >
-                {t}
-              </button>
-            ))}
-          </div>
-
-          {/* Card Preview Container */}
-          <div className="flex justify-center my-1 overflow-x-auto p-1">
+          {/* Card preview */}
+          <div className="flex justify-center overflow-x-auto">
             <div
               ref={cardRef}
-              className={`w-[420px] min-h-[260px] p-8 rounded-3xl border shadow-2xl flex flex-col justify-between relative overflow-hidden transition-all duration-300 ${currentTheme.bg} ${currentTheme.border} ${currentTheme.text}`}
+              className={`w-[440px] min-h-[240px] p-9 rounded-2xl border flex flex-col justify-between transition-colors duration-200 ${currentTheme.bg} ${currentTheme.border} ${currentTheme.text}`}
             >
-              {/* Radial Ambient Glow */}
-              <div
-                className={`absolute inset-0 bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] ${currentTheme.radial} pointer-events-none`}
-              />
-
-              {/* Decorative Giant Quote Mark */}
-              <div
-                className={`absolute -top-4 -right-2 text-7xl font-serif select-none pointer-events-none font-bold ${currentTheme.quoteMark}`}
-              >
-                “
-              </div>
-
-              {/* Card Body */}
-              <div className="relative z-10 flex flex-col gap-3 my-auto">
-                {displayTitle && (
-                  <h4 className="text-xl font-serif font-semibold tracking-tight leading-snug">
-                    {displayTitle}
-                  </h4>
-                )}
+              <div className="flex flex-col gap-3.5 my-auto">
+                <h4
+                  className="text-[21px] font-normal leading-[1.32] tracking-[-0.015em] m-0"
+                  style={{
+                    fontFamily: "Georgia, Cambria, 'Times New Roman', serif",
+                  }}
+                >
+                  {displayTitle}
+                </h4>
 
                 {displayExcerpt && (
                   <p
-                    className={`text-sm leading-relaxed font-sans italic ${currentTheme.muted}`}
+                    className={`text-[14px] leading-[1.55] m-0 ${currentTheme.muted}`}
                   >
-                    "{displayExcerpt}"
+                    {displayExcerpt}
                   </p>
                 )}
               </div>
 
-              {/* Card Footer */}
-              <div className="relative z-10 flex items-center justify-between pt-6 border-t border-current/10 mt-6">
-                <div
-                  className={`flex items-center gap-2 px-3 py-1 rounded-full text-xs border font-sans ${currentTheme.authorBg}`}
+              <div
+                className={`flex items-center justify-between pt-5 mt-7 border-t ${currentTheme.rule}`}
+              >
+                <span className={`text-xs font-medium ${currentTheme.muted}`}>
+                  {author}
+                </span>
+                <span
+                  className={`text-[11px] italic opacity-60`}
+                  style={{
+                    fontFamily: "Georgia, Cambria, 'Times New Roman', serif",
+                  }}
                 >
-                  <span className="w-1.5 h-1.5 rounded-full bg-amber-500 inline-block animate-pulse" />
-                  <span className="font-medium tracking-tight">{author}</span>
-                </div>
-                <span className="text-[10px] tracking-[0.25em] uppercase font-mono font-bold opacity-40">
                   unmindful
                 </span>
               </div>
             </div>
           </div>
 
-          {/* Export Actions */}
-          <div className="flex items-center justify-end gap-3 pt-2 border-t border-zinc-800/80">
+          {/* Theme swatches */}
+          <div className="flex items-center justify-between">
+            <span className="text-xs text-zinc-400">Card style</span>
+            <div className="flex items-center gap-2">
+              {(Object.keys(THEMES) as ThemeKey[]).map((key) => {
+                const isActive = theme === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setTheme(key)}
+                    title={THEMES[key].label}
+                    className={`w-6 h-6 rounded-full border cursor-pointer transition-transform ${
+                      THEMES[key].swatch
+                    } ${
+                      isActive
+                        ? "ring-2 ring-zinc-100 ring-offset-2 ring-offset-[#111113] scale-105"
+                        : "opacity-75 hover:opacity-100"
+                    }`}
+                  />
+                );
+              })}
+            </div>
+          </div>
+
+          {linkError && (
+            <p className="text-xs text-zinc-400 m-0 -mt-2">{linkError}</p>
+          )}
+
+          {/* Actions */}
+          <div className="flex items-center justify-between gap-2 pt-3 border-t border-zinc-800/80">
             <button
-              onClick={handleCopyImage}
-              disabled={isExporting}
-              className="flex items-center gap-2 px-4 py-2 text-xs font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded-xl transition-colors disabled:opacity-50"
+              type="button"
+              onClick={() => void handleCopyLink()}
+              disabled={isSharingLink}
+              className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800 rounded-lg transition-colors cursor-pointer bg-transparent border border-zinc-800 disabled:opacity-50"
             >
-              {copied ? (
+              {copiedLink ? (
                 <>
                   <Check className="w-3.5 h-3.5 text-emerald-400" />
-                  Copied to Clipboard!
+                  Link copied
                 </>
               ) : (
                 <>
-                  <Copy className="w-3.5 h-3.5" />
-                  Copy Image
+                  <Link2 className="w-3.5 h-3.5" />
+                  {isSharingLink ? "Creating…" : "Copy link"}
                 </>
               )}
             </button>
-            <button
-              onClick={handleDownload}
-              disabled={isExporting}
-              className="flex items-center gap-2 px-4.5 py-2 text-xs font-medium bg-amber-500 hover:bg-amber-400 text-zinc-950 rounded-xl transition-colors font-sans shadow-lg shadow-amber-500/20 disabled:opacity-50"
-            >
-              <Download className="w-3.5 h-3.5" />
-              {isExporting ? "Rendering PNG..." : "Download PNG"}
-            </button>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleCopyImage()}
+                disabled={isExporting}
+                className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-zinc-200 bg-zinc-800/80 hover:bg-zinc-800 rounded-lg transition-colors cursor-pointer border-0 disabled:opacity-50"
+              >
+                {copiedImage ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                    Copied
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" />
+                    Copy image
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDownload()}
+                disabled={isExporting}
+                className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-zinc-100 hover:bg-white text-zinc-950 rounded-lg transition-colors cursor-pointer border-0 disabled:opacity-50"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {isExporting ? "Saving…" : "Download PNG"}
+              </button>
+            </div>
           </div>
         </motion.div>
       </div>
     </AnimatePresence>
   );
 }
-

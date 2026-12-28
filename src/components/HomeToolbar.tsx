@@ -159,10 +159,15 @@ export function HomeToolbar({
 
       {/* Reader Settings Dropdown trigger next to toolbar */}
       <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <button className="flex items-center justify-center size-10 rounded-2xl bg-[#09090b]/95 border border-zinc-800/80 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 shadow-2xl backdrop-blur-md transition-all outline-none ring-1 ring-white/10">
-            <Sliders className="size-4" />
-          </button>
+        <DropdownMenuTrigger
+          render={
+            <button
+              type="button"
+              className="flex items-center justify-center size-10 rounded-2xl bg-[#09090b]/95 border border-zinc-800/80 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 shadow-2xl backdrop-blur-md transition-all outline-none ring-1 ring-white/10"
+            />
+          }
+        >
+          <Sliders className="size-4" />
         </DropdownMenuTrigger>
         <DropdownMenuContent
           className="w-64 bg-[#09090b] border border-zinc-800/80 shadow-2xl text-zinc-300 rounded-2xl p-4 flex flex-col gap-4"

@@ -6,6 +6,7 @@ import {
   Plus,
   ArrowRight,
   Upload,
+  Calendar,
 } from "lucide-react";
 import type { Post } from "./DynamicIsland";
 import { ImportExportModal } from "./ImportExportModal";
@@ -16,12 +17,15 @@ export function CommandPalette({ posts }: { posts?: Post[] | null }) {
   const [showImportModal, setShowImportModal] = useState(false);
 
   const safePosts = posts || [];
+  const todayId = `daily-${new Date().toISOString().slice(0, 10)}`;
 
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
       if (e.key === "k" && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
         setOpen((open) => !open);
+      } else if (e.key === "Escape") {
+        setOpen(false);
       }
     };
 
@@ -29,9 +33,19 @@ export function CommandPalette({ posts }: { posts?: Post[] | null }) {
     return () => document.removeEventListener("keydown", down);
   }, []);
 
-  const filteredPosts = safePosts.filter((p) =>
-    (p.title || "").toLowerCase().includes(query.toLowerCase()),
-  );
+  const q = query.trim().toLowerCase();
+  const filteredPosts = safePosts.filter((p) => {
+    if (!q) return true;
+    const titleMatch = (p.title || "").toLowerCase().includes(q);
+    const dateStr = p.created_at
+      ? new Date(p.created_at).toLocaleDateString("en-US", {
+          month: "short",
+          day: "numeric",
+          year: "numeric",
+        }).toLowerCase()
+      : "";
+    return titleMatch || dateStr.includes(q);
+  });
 
   return (
     <>
@@ -92,6 +106,21 @@ export function CommandPalette({ posts }: { posts?: Post[] | null }) {
                           </div>
                           <span className="text-sm font-medium text-zinc-700 dark:text-zinc-200">
                             Create New Post
+                          </span>
+                        </div>
+                        <ArrowRight className="w-4 h-4 text-zinc-400 opacity-0 group-hover:opacity-100 transition-opacity" />
+                      </a>
+
+                      <a
+                        href={`/create?id=${todayId}`}
+                        className="flex items-center justify-between w-full px-3 py-2.5 rounded-xl hover:bg-zinc-100 dark:hover:bg-zinc-800/50 transition-colors group cursor-pointer text-left"
+                      >
+                        <div className="flex items-center gap-3">
+                          <div className="w-8 h-8 rounded-full bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center group-hover:bg-white dark:group-hover:bg-zinc-700 transition-colors">
+                            <Calendar className="w-4 h-4 text-zinc-600 dark:text-zinc-300" />
+                          </div>
+                          <span className="text-sm font-medium text-zinc-700 dark:text-zinc-200">
+                            Open Today's Daily Note
                           </span>
                         </div>
                         <ArrowRight className="w-4 h-4 text-zinc-400 opacity-0 group-hover:opacity-100 transition-opacity" />
