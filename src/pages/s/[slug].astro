@@ -1,0 +1,66 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import { neon } from '@neondatabase/serverless';
+import { marked } from 'marked';
+import { sanitizeHtml } from '../../lib/sanitize';
+import { formatDisplayTitle } from '../../lib/title';
+import { initAuthTables } from '../../lib/auth';
+
+export const prerender = false;
+
+const { slug } = Astro.params;
+await initAuthTables();
+const sql = neon(import.meta.env.DATABASE_URL);
+
+const rows = await sql`
+  SELECT title, content, created_at
+  FROM posts
+  WHERE share_slug = ${slug} AND deleted_at IS NULL
+  LIMIT 1;
+`;
+
+const post = rows[0];
+if (!post) {
+  return new Response('Shared note not found', { status: 404 });
+}
+
+const cleanTitle = formatDisplayTitle(post.title, post.content);
+const htmlContent = sanitizeHtml(await marked.parse(post.content || ''));
+const createdDate = post.created_at
+  ? new Date(post.created_at).toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    })
+  : '';
+---
+
+<Layout posts={[]}>
+  <main class="max-w-[37em]" style="margin: 6rem auto; padding: 2rem 1.25rem;">
+    <div style="margin-bottom: 2rem; display: flex; justify-content: space-between; align-items: center;">
+      <a
+        href="/"
+        style="text-decoration: none; font-family: Georgia, Cambria, 'Times New Roman', serif; font-style: italic; font-size: 1.15rem; color: var(--color-foreground);"
+      >
+        unmindful
+      </a>
+      {createdDate && (
+        <span style="font-size: 0.78rem; color: var(--color-muted-foreground); font-family: var(--font-geist-mono);">
+          {createdDate}
+        </span>
+      )}
+    </div>
+    <article class="typeset typeset-article max-w-[37em]" set:html={htmlContent} />
+    <div style="margin-top: 3rem; padding-top: 1.25rem; border-top: 1px solid var(--color-border); display: flex; justify-content: space-between; align-items: center;">
+      <span style="font-size: 0.8rem; color: var(--color-muted-foreground);">
+        Shared from {cleanTitle}
+      </span>
+      <a
+        href="/create?new=true"
+        style="text-decoration: none; font-size: 0.8rem; font-weight: 500; color: var(--color-foreground);"
+      >
+        Write your own &rarr;
+      </a>
+    </div>
+  </main>
+</Layout>
