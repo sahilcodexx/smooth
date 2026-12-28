@@ -6,24 +6,36 @@
 @import "./typeset.css";
 
 :root {
-  --font-geist: 'Geist Variable', sans-serif;
+  --font-inter: 'Inter', 'Geist Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-geist: 'Geist Variable', 'Inter', sans-serif;
   --font-geist-mono: 'Geist Mono Variable', monospace;
 }
 
 .typeset-article {
-  --typeset-font-body: var(--font-choice, var(--font-geist));
-  --typeset-font-heading: var(--font-choice, var(--font-geist));
+  --typeset-font-body: var(--font-choice, var(--font-inter));
+  --typeset-font-heading: var(--font-choice, var(--font-inter));
   --typeset-font-mono: var(--font-geist-mono);
   --typeset-size: var(--global-typeset-size, 15px);
-  --typeset-leading: 1.75;
-  --typeset-flow: 1.25em;
+  --typeset-leading: var(--editor-leading, 1.32);
+  --typeset-flow: 0.85em;
+}
+
+/* Google Docs-style compact line spacing when pressing Enter */
+.typeset.typeset-article p {
+  margin-block-start: var(--editor-p-gap, 0) !important;
+  margin-block-end: 0 !important;
+}
+
+.typeset.typeset-article > :first-child,
+.typeset.typeset-article .ProseMirror > :first-child {
+  margin-block-start: 0 !important;
 }
 
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
     --font-heading: var(--font-sans);
-    --font-sans: 'Geist Variable', sans-serif;
+    --font-sans: 'Inter', 'Geist Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     --color-sidebar-ring: var(--sidebar-ring);
     --color-sidebar-border: var(--sidebar-border);
     --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
