@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { sanitizeHtml } from '../src/lib/sanitize.ts';
 import { getTitleFromContent, formatDisplayTitle } from '../src/lib/title.ts';
+import { encryptNote, decryptNote, isEncryptedContent } from '../src/lib/crypto.ts';
 
 // Helper mirroring parseCookies in src/lib/auth.ts (kept standalone so tests
 // run without @neondatabase/serverless installed in offline environments).
@@ -91,4 +92,15 @@ test('title helpers strip markdown formatting, bullets, and base64 images', () =
   );
   assert.equal(formatDisplayTitle('- **First one**'), 'First one');
   assert.equal(formatDisplayTitle('![](data:image/png;base64,abc)'), 'Image note');
+  assert.equal(getTitleFromContent('<p>&nbsp;</p>\nFirst line.', '5'), 'First line');
+  assert.equal(sanitizeHtml('<p>&nbsp;</p>'), '<p>&nbsp;</p>');
+});
+
+test('encryptNote and decryptNote round-trip with AES-GCM and reject wrong passcode', async () => {
+  const secret = 'My private thought about 2026.';
+  const encrypted = await encryptNote(secret, 'pass-1234');
+  assert.equal(isEncryptedContent(encrypted), true);
+  assert.ok(!encrypted.includes(secret));
+  assert.equal(await decryptNote(encrypted, 'pass-1234'), secret);
+  await assert.rejects(() => decryptNote(encrypted, 'wrong-pass'));
 });

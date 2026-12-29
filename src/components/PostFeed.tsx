@@ -38,6 +38,7 @@ interface Post {
   id: string;
   title: string;
   created_at: string;
+  updated_at?: string;
   pinned?: boolean;
   tags?: string[];
   deleted_at?: string | null;
@@ -63,11 +64,11 @@ export function PostFeed({
     initialUser,
   );
   const [shareModalPost, setShareModalPost] = useState<Post | null>(null);
-  const [showImportModal, setShowImportModal] = useState(false);
   const [viewMode, setViewMode] = useState<"notes" | "trash">("notes");
   const [trashedPosts, setTrashedPosts] = useState<Post[]>([]);
   const [activeTag, setActiveTag] = useState<string | null>(null);
   const [undoToast, setUndoToast] = useState<{ ids: string[]; label: string } | null>(null);
+  const [focusedIndex, setFocusedIndex] = useState(-1);
   const todayId = `daily-${new Date().toISOString().slice(0, 10)}`;
 
   const [isSlidersOpen, setIsSlidersOpen] = useState(false);
@@ -111,7 +112,9 @@ export function PostFeed({
           .filter((p: any) => !p.deleted_at)
           .sort((a: any, b: any) => {
             if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
-            return new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime();
+            const aTime = new Date(a.updated_at || a.created_at || 0).getTime();
+            const bTime = new Date(b.updated_at || b.created_at || 0).getTime();
+            return bTime - aTime;
           });
         setPosts(active);
         setTrashedPosts(guestPosts.filter((p: any) => Boolean(p.deleted_at)));
@@ -227,7 +230,9 @@ export function PostFeed({
     const sortPosts = (list: Post[]) =>
       [...list].sort((a, b) => {
         if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
-        return new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime();
+        const aTime = new Date(a.updated_at || a.created_at || 0).getTime();
+        const bTime = new Date(b.updated_at || b.created_at || 0).getTime();
+        return bTime - aTime;
       });
 
     if (!user) {
@@ -293,6 +298,74 @@ export function PostFeed({
   const visiblePosts = activeTag
     ? posts.filter((p) => Array.isArray(p.tags) && p.tags.includes(activeTag))
     : posts;
+
+  // Keyboard-first navigation: j/k move, Enter open, p pin, d trash
+  useEffect(() => {
+    if (viewMode !== "notes" || isDeleteMode || shareModalPost) return;
+    const groupedOrder = groupPosts(visiblePosts).flatMap((g) => g.items);
+    if (groupedOrder.length === 0) return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (e.key === "j" || e.key === "ArrowDown") {
+        e.preventDefault();
+        setFocusedIndex((i) => Math.min(groupedOrder.length - 1, i + 1));
+      } else if (e.key === "k" || e.key === "ArrowUp") {
+        e.preventDefault();
+        setFocusedIndex((i) => Math.max(0, i - 1));
+      } else if (e.key === "Enter" && focusedIndex >= 0 && groupedOrder[focusedIndex]) {
+        e.preventDefault();
+        const post = groupedOrder[focusedIndex];
+        window.location.href = user ? `/posts/${post.id}` : `/create?id=${post.id}`;
+      } else if (e.key === "p" && focusedIndex >= 0 && groupedOrder[focusedIndex]) {
+        e.preventDefault();
+        void handleTogglePin(
+          { preventDefault() {}, stopPropagation() {} } as React.MouseEvent,
+          groupedOrder[focusedIndex],
+        );
+      } else if (e.key === "d" && focusedIndex >= 0 && groupedOrder[focusedIndex]) {
+        e.preventDefault();
+        const post = groupedOrder[focusedIndex];
+        if (!user) {
+          const raw = JSON.parse(localStorage.getItem("smooth_guest_posts") || "[]");
+          const updated = raw.map((p: any) =>
+            p.id === post.id ? { ...p, deleted_at: new Date().toISOString(), pinned: false } : p,
+          );
+          localStorage.setItem("smooth_guest_posts", JSON.stringify(updated));
+          setPosts(updated.filter((p: any) => !p.deleted_at));
+          setTrashedPosts(updated.filter((p: any) => Boolean(p.deleted_at)));
+          showUndoToast([post.id]);
+        } else {
+          void fetch("/api/posts", {
+            method: "DELETE",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id: post.id }),
+          }).then((res) => {
+            if (res.ok) {
+              setPosts((prev) => prev.filter((p) => p.id !== post.id));
+              showUndoToast([post.id]);
+            }
+          });
+        }
+        setFocusedIndex(-1);
+      } else if (e.key === "Escape") {
+        setFocusedIndex(-1);
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [viewMode, isDeleteMode, shareModalPost, visiblePosts, focusedIndex, user]);
 
   const showUndoToast = (ids: string[]) => {
     setUndoToast({
@@ -434,7 +507,8 @@ export function PostFeed({
         groups[0].items.push(post);
         continue;
       }
-      const d = post.created_at ? new Date(post.created_at).toDateString() : "";
+      const ts = post.updated_at || post.created_at;
+      const d = ts ? new Date(ts).toDateString() : "";
       if (d === todayStr) groups[1].items.push(post);
       else if (d === yesterdayStr) groups[2].items.push(post);
       else groups[3].items.push(post);
@@ -688,12 +762,16 @@ export function PostFeed({
               </div>
             )
           ) : visiblePosts.length > 0 ? (
-            groupPosts(visiblePosts).map((group) => (
+            (() => {
+              let flatIdx = -1;
+              return groupPosts(visiblePosts).map((group) => (
               <div key={group.label} className="mb-4 last:mb-0">
                 <div className="pt-3 pb-1 text-[11px] font-medium uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
                   {group.label}
                 </div>
                 {group.items.map((post) => {
+                  flatIdx += 1;
+                  const isFocused = flatIdx === focusedIndex;
                   const preview = getPreviewLine(post);
                   return (
                     <a
@@ -703,11 +781,13 @@ export function PostFeed({
                       style={{
                         textDecoration: "none",
                         display: "block",
-                        padding: "0.7rem 0",
+                        padding: "0.7rem 0.4rem",
                         borderBottom: "1px solid var(--color-border)",
-                        transition: "border-color 0.2s",
+                        transition: "border-color 0.2s, background-color 0.15s",
                       }}
-                      className="post-item group"
+                      className={`post-item group rounded-md ${
+                        isFocused ? "bg-zinc-100/80 dark:bg-zinc-900/80" : ""
+                      }`}
                     >
                       <div
                         style={{
@@ -821,7 +901,7 @@ export function PostFeed({
                                 fontFamily: "var(--font-geist-mono)",
                               }}
                             >
-                              {formatDate(post.created_at)}
+                              {formatDate(post.updated_at || post.created_at)}
                             </span>
                           </div>
                         </div>
@@ -830,7 +910,8 @@ export function PostFeed({
                   );
                 })}
               </div>
-            ))
+            ));
+            })()
           ) : (
             <div
               style={{
