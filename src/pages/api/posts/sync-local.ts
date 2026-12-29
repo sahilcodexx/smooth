@@ -40,12 +40,24 @@ export const POST: APIRoute = async ({ request }) => {
           post.id &&
           typeof post?.content === 'string' &&
           post.content &&
+          !post.deleted_at &&
           !/data:image\//i.test(post.content),
       )
       .map((post: any) => ({
         id: post.id,
         title: typeof post.title === 'string' && post.title.trim() ? post.title : 'Untitled Note',
         content: post.content,
+        pinned: Boolean(post.pinned),
+        tags: Array.isArray(post.tags)
+          ? Array.from(
+              new Set(
+                post.tags
+                  .filter((t: unknown): t is string => typeof t === 'string')
+                  .map((t: string) => t.trim().toLowerCase().replace(/^#+/, ''))
+                  .filter((t: string) => t.length > 0 && t.length <= 32),
+              ),
+            ).slice(0, 12)
+          : [],
       }));
 
     if (validPosts.length === 0) {
@@ -59,14 +71,16 @@ export const POST: APIRoute = async ({ request }) => {
 
     // Single batched upsert; never overwrite another user's post on ID conflict.
     const synced = await sql`
-      INSERT INTO posts (id, title, content, user_id, updated_at)
-      SELECT p.id, p.title, p.content, ${user.id}, CURRENT_TIMESTAMP
+      INSERT INTO posts (id, title, content, user_id, pinned, tags, updated_at)
+      SELECT p.id, p.title, p.content, ${user.id}, COALESCE(p.pinned, FALSE), COALESCE(p.tags, '{}'), CURRENT_TIMESTAMP
       FROM jsonb_to_recordset(${JSON.stringify(validPosts)}::jsonb)
-        AS p(id TEXT, title TEXT, content TEXT)
+        AS p(id TEXT, title TEXT, content TEXT, pinned BOOLEAN, tags TEXT[])
       ON CONFLICT (id)
       DO UPDATE SET
         title = EXCLUDED.title,
         content = EXCLUDED.content,
+        pinned = EXCLUDED.pinned,
+        tags = EXCLUDED.tags,
         updated_at = CURRENT_TIMESTAMP
       WHERE posts.user_id = ${user.id}
       RETURNING id;

@@ -16,7 +16,7 @@ export const POST: APIRoute = async ({ request }) => {
     }
 
     const data = await request.json();
-    const { id, title, content, tags } = data;
+    const { id, title, content, tags, expectedUpdatedAt, force } = data;
 
     if (!id || !content) {
       return new Response(JSON.stringify({ error: 'ID and content are required' }), {
@@ -46,21 +46,70 @@ export const POST: APIRoute = async ({ request }) => {
     await initAuthTables();
     const sql = neon(import.meta.env.DATABASE_URL);
 
-    // Verify ownership of the post if it already exists
-    const existing = await sql`SELECT user_id FROM posts WHERE id = ${id} LIMIT 1;`;
+    // Verify ownership & detect cross-device edit conflicts if post already exists
+    const existing = await sql`
+      SELECT user_id, title, content, updated_at FROM posts WHERE id = ${id} LIMIT 1;
+    `;
     if (existing.length > 0) {
-      const ownerId = existing[0].user_id;
-      // If the post has an owner and it doesn't match the current logged-in user
+      const current = existing[0];
+      const ownerId = current.user_id;
       if (ownerId && ownerId !== user.id) {
         return new Response(JSON.stringify({ error: 'Forbidden. You do not own this post.' }), {
           status: 403,
           headers: { 'Content-Type': 'application/json' }
         });
       }
+
+      if (!force && expectedUpdatedAt && current.updated_at) {
+        const expectedMs = new Date(expectedUpdatedAt).getTime();
+        const serverMs = new Date(current.updated_at).getTime();
+        if (Number.isFinite(expectedMs) && Number.isFinite(serverMs) && serverMs > expectedMs + 1500) {
+          return new Response(
+            JSON.stringify({
+              error: 'A newer version exists on another device.',
+              conflict: true,
+              serverPost: {
+                id,
+                title: current.title,
+                content: current.content,
+                updated_at: current.updated_at,
+              },
+            }),
+            { status: 409, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+      }
+
+      // Save a version snapshot if content changed and last snapshot is >5 min old (keep latest 10)
+      if (current.content && current.content !== content && ownerId === user.id) {
+        const lastSnap = await sql`
+          SELECT created_at FROM post_versions
+          WHERE post_id = ${id} AND user_id = ${user.id}
+          ORDER BY created_at DESC
+          LIMIT 1;
+        `;
+        const lastMs = lastSnap[0]?.created_at ? new Date(lastSnap[0].created_at).getTime() : 0;
+        if (Date.now() - lastMs > 5 * 60 * 1000) {
+          await sql`
+            INSERT INTO post_versions (id, post_id, user_id, title, content)
+            VALUES (${crypto.randomUUID()}, ${id}, ${user.id}, ${current.title || 'Untitled'}, ${current.content});
+          `;
+          await sql`
+            DELETE FROM post_versions
+            WHERE post_id = ${id} AND user_id = ${user.id}
+              AND id NOT IN (
+                SELECT id FROM post_versions
+                WHERE post_id = ${id} AND user_id = ${user.id}
+                ORDER BY created_at DESC
+                LIMIT 10
+              );
+          `;
+        }
+      }
     }
 
     // Upsert the post with user_id mapping and extracted tags
-    await sql`
+    const [saved] = await sql`
       INSERT INTO posts (id, title, content, user_id, tags, updated_at)
       VALUES (${id}, ${title}, ${content}, ${user.id}, ${normalizedTags}, CURRENT_TIMESTAMP)
       ON CONFLICT (id)
@@ -68,13 +117,14 @@ export const POST: APIRoute = async ({ request }) => {
         title = EXCLUDED.title,
         content = EXCLUDED.content,
         tags = EXCLUDED.tags,
-        updated_at = CURRENT_TIMESTAMP;
+        updated_at = CURRENT_TIMESTAMP
+      RETURNING updated_at;
     `;
 
-    return new Response(JSON.stringify({ success: true, id, tags: normalizedTags }), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' }
-    });
+    return new Response(
+      JSON.stringify({ success: true, id, tags: normalizedTags, updated_at: saved?.updated_at ?? new Date().toISOString() }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
   } catch (error) {
     console.error('Error saving post to DB:', error);
     return new Response(JSON.stringify({ error: 'Failed to save post' }), {
@@ -293,7 +343,7 @@ export const GET: APIRoute = async ({ request }) => {
             WHERE user_id = ${user.id}
               AND deleted_at IS NULL
               AND (title ILIKE ${'%' + search + '%'} OR content ILIKE ${'%' + search + '%'})
-            ORDER BY pinned DESC, created_at DESC
+            ORDER BY pinned DESC, COALESCE(updated_at, created_at) DESC
             LIMIT ${limit} OFFSET ${offset};
           `
         : await sql`
@@ -301,7 +351,7 @@ export const GET: APIRoute = async ({ request }) => {
             FROM posts
             WHERE user_id = ${user.id}
               AND deleted_at IS NULL
-            ORDER BY pinned DESC, created_at DESC
+            ORDER BY pinned DESC, COALESCE(updated_at, created_at) DESC
             LIMIT ${limit} OFFSET ${offset};
           `;
 
