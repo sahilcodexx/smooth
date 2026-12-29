@@ -27,6 +27,11 @@ import {
   Maximize2,
   Minimize2,
   Check,
+  History,
+  Lock,
+  Unlock,
+  Eye,
+  Pencil,
 } from "lucide-react";
 import { Toolbar, type ToolbarItem } from "./kokonutui/toolbar";
 import {
@@ -54,6 +59,11 @@ interface EditorToolbarProps {
   isZen: boolean;
   onToggleZen: () => void;
   onDownloadMarkdown: () => void;
+  isPreview: boolean;
+  onTogglePreview: () => void;
+  isLocked: boolean;
+  onToggleLock: () => void;
+  onOpenHistory?: () => void;
 }
 
 export const EditorToolbar = memo(function EditorToolbar({
@@ -69,6 +79,11 @@ export const EditorToolbar = memo(function EditorToolbar({
   isZen,
   onToggleZen,
   onDownloadMarkdown,
+  isPreview,
+  onTogglePreview,
+  isLocked,
+  onToggleLock,
+  onOpenHistory,
 }: EditorToolbarProps) {
   const [isDark, setIsDark] = useState(true);
   const [isFormatOpen, setIsFormatOpen] = useState(false);
@@ -301,6 +316,39 @@ export const EditorToolbar = memo(function EditorToolbar({
                   <span className="text-[11px]">Off</span>
                 )}
               </span>
+            </DropdownMenuItem>
+
+            <DropdownMenuSeparator className="bg-zinc-800/60 mx-1 my-1" />
+
+            <DropdownMenuItem
+              className="cursor-pointer text-[13px] focus:bg-zinc-800 focus:text-zinc-50"
+              onClick={onTogglePreview}
+            >
+              {isPreview ? (
+                <Pencil className="size-3.5 mr-2 text-zinc-300" />
+              ) : (
+                <Eye className="size-3.5 mr-2 text-zinc-300" />
+              )}
+              {isPreview ? "Back to Edit" : "Preview Markdown"}
+            </DropdownMenuItem>
+            {onOpenHistory && (
+              <DropdownMenuItem
+                className="cursor-pointer text-[13px] focus:bg-zinc-800 focus:text-zinc-50"
+                onClick={onOpenHistory}
+              >
+                <History className="size-3.5 mr-2 text-zinc-300" /> Version history
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuItem
+              className="cursor-pointer text-[13px] focus:bg-zinc-800 focus:text-zinc-50"
+              onClick={onToggleLock}
+            >
+              {isLocked ? (
+                <Unlock className="size-3.5 mr-2 text-zinc-300" />
+              ) : (
+                <Lock className="size-3.5 mr-2 text-zinc-300" />
+              )}
+              {isLocked ? "Remove Lock" : "Lock with Passcode"}
             </DropdownMenuItem>
 
             <DropdownMenuSeparator className="bg-zinc-800/60 mx-1 my-1" />

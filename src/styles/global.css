@@ -26,6 +26,11 @@
   margin-block-end: 0 !important;
 }
 
+/* Preserve visible height for blank lines created with Enter */
+.typeset.typeset-article p:empty::before {
+  content: "\00a0";
+}
+
 .typeset.typeset-article > :first-child,
 .typeset.typeset-article .ProseMirror > :first-child {
   margin-block-start: 0 !important;

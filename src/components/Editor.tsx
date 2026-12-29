@@ -1,16 +1,40 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useEditor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
+import Paragraph from "@tiptap/extension-paragraph";
 import Placeholder from "@tiptap/extension-placeholder";
 import { Markdown } from "tiptap-markdown";
+import { marked } from "marked";
 import { EditorToolbar, type LineSpacingMode } from "./EditorToolbar";
 import { SmoothCaret } from "./SmoothCaret";
 import { SlashCommandMenu } from "./SlashCommandMenu";
+import { PasscodeModal } from "./PasscodeModal";
 import { getTitleFromContent } from "../lib/title";
+import { sanitizeHtml } from "../lib/sanitize";
+import { encryptNote, decryptNote, isEncryptedContent } from "../lib/crypto";
 
 interface EditorProps {
   userId: string;
 }
+
+const EmptyLineParagraph = Paragraph.extend({
+  addStorage() {
+    return {
+      markdown: {
+        serialize(state: any, node: any) {
+          if (node.content.size === 0) {
+            state.write("<p>&nbsp;</p>");
+            state.closeBlock(node);
+            return;
+          }
+          state.renderInline(node);
+          state.closeBlock(node);
+        },
+        parse: {},
+      },
+    };
+  },
+});
 
 const LINE_SPACING_VARS: Record<
   LineSpacingMode,
@@ -33,6 +57,7 @@ export default function Editor({ userId }: EditorProps) {
   const [fontSize, setFontSize] = useState(15);
   const [error, setError] = useState("");
   const [wordCount, setWordCount] = useState(0);
+  const [selectedWordCount, setSelectedWordCount] = useState(0);
   const [spellcheck, setSpellcheck] = useState<boolean>(() => {
     if (typeof window === "undefined") return false;
     return localStorage.getItem("editor_spellcheck") === "true";
@@ -43,10 +68,31 @@ export default function Editor({ userId }: EditorProps) {
     return saved === "normal" || saved === "relaxed" ? saved : "compact";
   });
   const [isZen, setIsZen] = useState(false);
+  const [isPreview, setIsPreview] = useState(false);
+  const [previewHtml, setPreviewHtml] = useState("");
+  const [isLocked, setIsLocked] = useState(false);
+  const [conflict, setConflict] = useState<{
+    title: string;
+    content: string;
+    updated_at: string;
+  } | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [versions, setVersions] = useState<
+    { id: string; title: string; content: string; created_at: string }[]
+  >([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [passcodeModal, setPasscodeModal] = useState<{
+    open: boolean;
+    mode: "set" | "unlock" | "restore";
+    encrypted?: string;
+    onSuccess?: (decrypted: string, pin: string) => void;
+  }>({ open: false, mode: "set" });
 
   const editorWrapperRef = useRef<HTMLDivElement>(null);
   const postId = useRef("draft");
   const contentRef = useRef("");
+  const passcodeRef = useRef<string | null>(null);
+  const lastUpdatedAtRef = useRef<string | null>(null);
   const dirtyRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
   const lastWordTickRef = useRef(0);
@@ -92,13 +138,19 @@ export default function Editor({ userId }: EditorProps) {
     [offlineQueueKey],
   );
 
-  const savePost = useCallback(async () => {
-    const content = contentRef.current;
-    if (!content.trim()) return;
+  const savePost = useCallback(async (force = false) => {
+    const rawContent = contentRef.current;
+    if (!rawContent.trim()) return;
     setStatus("Saving...");
 
-    const title = getTitleFromContent(content, postId.current);
-    const tags = extractTags(content);
+    const activePasscode = passcodeRef.current;
+    const content = activePasscode
+      ? await encryptNote(rawContent, activePasscode)
+      : rawContent;
+    const title = activePasscode
+      ? "Locked note"
+      : getTitleFromContent(rawContent, postId.current);
+    const tags = activePasscode ? [] : extractTags(rawContent);
 
     if (userId === "guest") {
       localStorage.setItem(draftContentKey, content);
@@ -140,11 +192,18 @@ export default function Editor({ userId }: EditorProps) {
 
         localStorage.setItem("smooth_guest_posts", JSON.stringify(guestPosts));
         dirtyRef.current = false;
-        setStatus("Saved locally");
+        setStatus(activePasscode ? "Saved (locked)" : "Saved locally");
         setError("");
       } else {
-        const payload = { id: postId.current, title, content, tags };
-        saveOfflineBackup(payload);
+        const payload = {
+          id: postId.current,
+          title,
+          content,
+          tags,
+          expectedUpdatedAt: lastUpdatedAtRef.current,
+          force,
+        };
+        saveOfflineBackup({ id: postId.current, title, content, tags });
 
         const response = await fetch("/api/posts", {
           method: "POST",
@@ -154,10 +213,24 @@ export default function Editor({ userId }: EditorProps) {
           body: JSON.stringify(payload),
         });
 
+        if (response.status === 409) {
+          const data = await response.json().catch(() => ({}));
+          if (data?.serverPost) {
+            setConflict(data.serverPost);
+          }
+          setStatus("Conflict detected");
+          return;
+        }
+
         if (response.ok) {
+          const data = await response.json().catch(() => ({}));
+          if (data?.updated_at) {
+            lastUpdatedAtRef.current = data.updated_at;
+          }
           dirtyRef.current = false;
+          setConflict(null);
           clearOfflineBackup(postId.current);
-          setStatus("Saved");
+          setStatus(activePasscode ? "Saved (locked)" : "Saved");
         } else {
           setStatus("Offline — saved locally");
         }
@@ -211,15 +284,24 @@ export default function Editor({ userId }: EditorProps) {
 
   const editor = useEditor({
     extensions: [
-      StarterKit,
-      Markdown,
+      StarterKit.configure({
+        paragraph: false,
+      }),
+      EmptyLineParagraph,
+      Markdown.configure({
+        html: true,
+        breaks: true,
+      }),
       Placeholder.configure({
         placeholder: "Start writing...",
       }),
     ],
     content:
       typeof window !== "undefined" && userId === "guest"
-        ? localStorage.getItem(draftContentKey) || ""
+        ? (() => {
+            const raw = localStorage.getItem(draftContentKey) || "";
+            return isEncryptedContent(raw) ? "" : raw;
+          })()
         : "",
     editorProps: {
       attributes: {
@@ -247,6 +329,24 @@ export default function Editor({ userId }: EditorProps) {
     dom.setAttribute("spellcheck", spellcheck ? "true" : "false");
     localStorage.setItem("editor_spellcheck", spellcheck ? "true" : "false");
   }, [editor, spellcheck]);
+
+  // Track live selected word count when highlighting text
+  useEffect(() => {
+    if (!editor) return;
+    const onSelection = () => {
+      const { from, to, empty } = editor.state.selection;
+      if (empty) {
+        setSelectedWordCount(0);
+        return;
+      }
+      const text = editor.state.doc.textBetween(from, to, " ").trim();
+      setSelectedWordCount(text ? (text.match(/\S+/g) || []).length : 0);
+    };
+    editor.on("selectionUpdate", onSelection);
+    return () => {
+      editor.off("selectionUpdate", onSelection);
+    };
+  }, [editor]);
 
   // Persist line spacing preference
   useEffect(() => {
@@ -366,11 +466,32 @@ export default function Editor({ userId }: EditorProps) {
             postId.current = editId;
             localStorage.setItem(draftIdKey, editId);
             localStorage.setItem(draftContentKey, found.content);
-            contentRef.current = found.content;
-            if (editor) {
-              editor.commands.setContent(found.content);
+            if (isEncryptedContent(found.content)) {
+              contentRef.current = "";
+              if (editor) editor.commands.setContent("");
+              setStatus("Locked");
+              setPasscodeModal({
+                open: true,
+                mode: "unlock",
+                encrypted: found.content,
+                onSuccess: (decrypted, pin) => {
+                  passcodeRef.current = pin;
+                  setIsLocked(true);
+                  contentRef.current = decrypted;
+                  editor?.commands.setContent(decrypted);
+                  const words = (decrypted.trim().match(/\S+/g) || []).length;
+                  setWordCount(words);
+                  setError("");
+                  setStatus("Saved (locked)");
+                },
+              });
+            } else {
+              contentRef.current = found.content;
+              if (editor) {
+                editor.commands.setContent(found.content);
+              }
+              setStatus("Saved locally");
             }
-            setStatus("Saved locally");
           } else if (editId.startsWith("daily-")) {
             initDailyNote(editId);
           } else {
@@ -383,14 +504,37 @@ export default function Editor({ userId }: EditorProps) {
       } else {
         fetch(`/api/posts?id=${editId}`)
           .then((res) => res.json())
-          .then((data) => {
+          .then(async (data) => {
             if (data && data.post) {
               postId.current = editId;
-              contentRef.current = data.post.content;
-              if (editor) {
-                editor.commands.setContent(data.post.content);
+              lastUpdatedAtRef.current = data.post.updated_at || null;
+              let loaded = data.post.content || "";
+              if (isEncryptedContent(loaded)) {
+                contentRef.current = "";
+                if (editor) editor.commands.setContent("");
+                setStatus("Locked");
+                setPasscodeModal({
+                  open: true,
+                  mode: "unlock",
+                  encrypted: loaded,
+                  onSuccess: (decrypted, pin) => {
+                    passcodeRef.current = pin;
+                    setIsLocked(true);
+                    contentRef.current = decrypted;
+                    editor?.commands.setContent(decrypted);
+                    const words = (decrypted.trim().match(/\S+/g) || []).length;
+                    setWordCount(words);
+                    setError("");
+                    setStatus("Saved (locked)");
+                  },
+                });
+                return;
               }
-              setStatus("Saved");
+              contentRef.current = loaded;
+              if (editor) {
+                editor.commands.setContent(loaded);
+              }
+              setStatus(passcodeRef.current ? "Saved (locked)" : "Saved");
             } else if (editId.startsWith("daily-")) {
               initDailyNote(editId);
             } else {
@@ -429,9 +573,30 @@ export default function Editor({ userId }: EditorProps) {
         }
 
         if (savedContent) {
-          contentRef.current = savedContent;
-          if (editor) {
-            editor.commands.setContent(savedContent);
+          if (isEncryptedContent(savedContent)) {
+            contentRef.current = "";
+            if (editor) editor.commands.setContent("");
+            setStatus("Locked");
+            setPasscodeModal({
+              open: true,
+              mode: "unlock",
+              encrypted: savedContent,
+              onSuccess: (decrypted, pin) => {
+                passcodeRef.current = pin;
+                setIsLocked(true);
+                contentRef.current = decrypted;
+                editor?.commands.setContent(decrypted);
+                const words = (decrypted.trim().match(/\S+/g) || []).length;
+                setWordCount(words);
+                setError("");
+                setStatus("Saved (locked)");
+              },
+            });
+          } else {
+            contentRef.current = savedContent;
+            if (editor) {
+              editor.commands.setContent(savedContent);
+            }
           }
         }
       } else {
@@ -493,6 +658,8 @@ export default function Editor({ userId }: EditorProps) {
 
     const newId = Date.now().toString();
     postId.current = newId;
+    passcodeRef.current = null;
+    setIsLocked(false);
     dirtyRef.current = false;
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     if (userId === "guest") {
@@ -605,19 +772,159 @@ export default function Editor({ userId }: EditorProps) {
     }
   };
 
+  const handleTogglePreview = useCallback(async () => {
+    if (!isPreview) {
+      const md =
+        // @ts-ignore
+        editor?.storage.markdown.getMarkdown() || contentRef.current || "";
+      const rendered = await marked.parse(md, { breaks: true, gfm: true });
+      setPreviewHtml(sanitizeHtml(rendered));
+      setIsPreview(true);
+    } else {
+      setIsPreview(false);
+    }
+  }, [isPreview, editor]);
+
+  const handleToggleLock = useCallback(async () => {
+    if (isLocked) {
+      if (!confirm("Remove passcode lock from this note?")) return;
+      passcodeRef.current = null;
+      setIsLocked(false);
+      await savePost(true);
+      return;
+    }
+    setPasscodeModal({
+      open: true,
+      mode: "set",
+      onSuccess: async (_decrypted, pin) => {
+        passcodeRef.current = pin;
+        setIsLocked(true);
+        setError("");
+        await savePost(true);
+      },
+    });
+  }, [isLocked, savePost]);
+
+  const handleOpenHistory = useCallback(async () => {
+    if (userId === "guest") return;
+    setHistoryOpen(true);
+    setHistoryLoading(true);
+    try {
+      const res = await fetch(`/api/posts/versions?id=${encodeURIComponent(postId.current)}`);
+      if (res.ok) {
+        const data = await res.json();
+        setVersions(data.versions || []);
+      }
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, [userId]);
+
+  const handleRestoreVersion = useCallback(
+    async (version: { title: string; content: string }) => {
+      let nextContent = version.content;
+      if (isEncryptedContent(nextContent)) {
+        if (passcodeRef.current) {
+          try {
+            nextContent = await decryptNote(nextContent, passcodeRef.current);
+          } catch {
+            setHistoryOpen(false);
+            setPasscodeModal({
+              open: true,
+              mode: "restore",
+              encrypted: version.content,
+              onSuccess: async (decrypted, pin) => {
+                passcodeRef.current = pin;
+                setIsLocked(true);
+                contentRef.current = decrypted;
+                editor?.commands.setContent(decrypted);
+                dirtyRef.current = true;
+                await savePost(true);
+              },
+            });
+            return;
+          }
+        } else {
+          setHistoryOpen(false);
+          setPasscodeModal({
+            open: true,
+            mode: "restore",
+            encrypted: version.content,
+            onSuccess: async (decrypted, pin) => {
+              passcodeRef.current = pin;
+              setIsLocked(true);
+              contentRef.current = decrypted;
+              editor?.commands.setContent(decrypted);
+              dirtyRef.current = true;
+              await savePost(true);
+            },
+          });
+          return;
+        }
+      }
+      contentRef.current = nextContent;
+      editor?.commands.setContent(nextContent);
+      setHistoryOpen(false);
+      dirtyRef.current = true;
+      await savePost(true);
+    },
+    [editor, savePost],
+  );
+
   const spacingVars = LINE_SPACING_VARS[lineSpacing];
 
   return (
     <div className="relative">
+      {conflict && (
+        <div className="mb-5 p-3.5 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 flex flex-wrap items-center justify-between gap-3 text-xs text-zinc-700 dark:text-zinc-200">
+          <span>A newer version of this note was saved on another device.</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                contentRef.current = conflict.content;
+                lastUpdatedAtRef.current = conflict.updated_at;
+                editor?.commands.setContent(conflict.content);
+                dirtyRef.current = false;
+                setConflict(null);
+                setStatus("Loaded latest");
+              }}
+              className="px-2.5 py-1 rounded-md border border-zinc-300 dark:border-zinc-700 bg-transparent cursor-pointer"
+            >
+              Load latest
+            </button>
+            <button
+              type="button"
+              onClick={() => void savePost(true)}
+              className="px-2.5 py-1 rounded-md bg-zinc-900 dark:bg-zinc-100 text-zinc-50 dark:text-zinc-950 border-0 cursor-pointer"
+            >
+              Overwrite
+            </button>
+          </div>
+        </div>
+      )}
       {error && !isZen && (
-        <div className="bg-orange-950/30 border border-orange-900/50 text-orange-200 p-4 rounded-2xl text-xs font-sans mb-6 flex items-center justify-between shadow-[0_4px_20px_rgba(0,0,0,0.3)] backdrop-blur-md">
-          <span style={{ lineHeight: "1.4" }}>{error}</span>
-          <button
-            onClick={() => (window.location.href = "/auth")}
-            className="bg-zinc-100 text-zinc-950 px-3.5 py-2 rounded-xl font-medium hover:bg-zinc-200 transition-colors shrink-0 font-sans ml-4 text-[11px] uppercase tracking-wider"
-          >
-            Sign In / Sign Up
-          </button>
+        <div className="mb-5 px-4 py-3 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 text-xs font-sans flex items-center justify-between gap-3">
+          <span className="leading-snug">{error}</span>
+          <div className="flex items-center gap-2 shrink-0">
+            {error.includes("Guest limit") && (
+              <button
+                type="button"
+                onClick={() => (window.location.href = "/auth")}
+                className="bg-zinc-900 text-zinc-50 dark:bg-zinc-100 dark:text-zinc-950 px-3 py-1.5 rounded-lg font-medium hover:opacity-90 transition-opacity cursor-pointer border-0 text-xs"
+              >
+                Sign in
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setError("")}
+              aria-label="Dismiss message"
+              className="text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 bg-transparent border-0 cursor-pointer text-sm leading-none px-1"
+            >
+              ×
+            </button>
+          </div>
         </div>
       )}
       {!isZen && (
@@ -650,7 +957,9 @@ export default function Editor({ userId }: EditorProps) {
               <>
                 <span className="text-zinc-700 dark:text-zinc-800">•</span>
                 <span>
-                  {wordCount} {wordCount === 1 ? "word" : "words"}
+                  {selectedWordCount > 0
+                    ? `${selectedWordCount} / ${wordCount} words`
+                    : `${wordCount} ${wordCount === 1 ? "word" : "words"}`}
                 </span>
                 <span className="text-zinc-700 dark:text-zinc-800">•</span>
                 <span>{Math.max(1, Math.ceil(wordCount / 200))} min read</span>
@@ -670,10 +979,128 @@ export default function Editor({ userId }: EditorProps) {
           } as React.CSSProperties
         }
       >
-        <EditorContent editor={editor} />
-        <SmoothCaret editor={editor} wrapperRef={editorWrapperRef} />
-        <SlashCommandMenu editor={editor} wrapperRef={editorWrapperRef} />
+        {!isZen && wordCount === 0 && status !== "Locked" && (
+          <div className="flex items-center gap-3 mb-4 text-xs text-zinc-400">
+            <span className="text-zinc-500">Start with:</span>
+            {[
+              {
+                label: "Daily journal",
+                body: `# ${new Date().toISOString().slice(0, 10)}\n\n- Gratitude:\n- Focus today:\n- Notes:\n`,
+              },
+              {
+                label: "Poem",
+                body: "First line...\nSecond line...\n",
+              },
+              {
+                label: "Meeting notes",
+                body: "# Meeting notes\n\n## Agenda\n- \n\n## Action items\n- \n",
+              },
+            ].map((tpl) => (
+              <button
+                key={tpl.label}
+                type="button"
+                onClick={() => {
+                  editor?.commands.setContent(tpl.body);
+                  contentRef.current = tpl.body;
+                  dirtyRef.current = true;
+                  const words = (tpl.body.trim().match(/\S+/g) || []).length;
+                  setWordCount(words);
+                  scheduleSave();
+                  editor?.commands.focus("end");
+                }}
+                className="bg-transparent border-0 p-0 text-xs text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200 underline underline-offset-4 decoration-zinc-300 dark:decoration-zinc-700 cursor-pointer transition-colors"
+              >
+                {tpl.label}
+              </button>
+            ))}
+          </div>
+        )}
+        {isPreview ? (
+          <article
+            className="typeset typeset-article min-h-[500px]"
+            dangerouslySetInnerHTML={{ __html: previewHtml }}
+          />
+        ) : (
+          <>
+            <EditorContent editor={editor} />
+            <SmoothCaret editor={editor} wrapperRef={editorWrapperRef} />
+            <SlashCommandMenu editor={editor} wrapperRef={editorWrapperRef} />
+          </>
+        )}
       </div>
+      {historyOpen && (
+        <div
+          className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
+          onClick={() => setHistoryOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl bg-[#111113] border border-zinc-800 text-zinc-100 p-5 shadow-2xl flex flex-col gap-3 max-h-[70vh]"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-medium m-0">Version history</h3>
+              <button
+                type="button"
+                onClick={() => setHistoryOpen(false)}
+                className="text-xs text-zinc-400 hover:text-zinc-100 bg-transparent border-0 cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+            <div className="overflow-y-auto scrollbar-none flex flex-col gap-1">
+              {historyLoading ? (
+                <p className="text-xs text-zinc-500 py-4 text-center m-0">Loading…</p>
+              ) : versions.length === 0 ? (
+                <p className="text-xs text-zinc-500 py-4 text-center m-0">
+                  No snapshots yet. Snapshots are saved every 5 minutes when you edit.
+                </p>
+              ) : (
+                versions.map((v) => (
+                  <div
+                    key={v.id}
+                    className="flex items-center justify-between gap-3 py-2 px-2 rounded-lg hover:bg-zinc-900"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-zinc-200 truncate">
+                        {v.title || "Untitled"}
+                      </div>
+                      <div className="text-[11px] font-mono text-zinc-500">
+                        {new Date(v.created_at).toLocaleString()}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleRestoreVersion(v)}
+                      className="text-xs px-2.5 py-1 rounded-md border border-zinc-700 text-zinc-200 hover:bg-zinc-800 bg-transparent cursor-pointer shrink-0"
+                    >
+                      Restore
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+      <PasscodeModal
+        open={passcodeModal.open}
+        mode={passcodeModal.mode}
+        onClose={() => setPasscodeModal((prev) => ({ ...prev, open: false }))}
+        onSubmit={async (pin) => {
+          if (passcodeModal.mode === "set") {
+            passcodeModal.onSuccess?.("", pin);
+            return true;
+          }
+          if (!passcodeModal.encrypted) return false;
+          try {
+            const decrypted = await decryptNote(passcodeModal.encrypted, pin);
+            passcodeModal.onSuccess?.(decrypted, pin);
+            return true;
+          } catch {
+            return false;
+          }
+        }}
+      />
       <EditorToolbar
         editor={editor}
         fontSize={fontSize}
@@ -687,6 +1114,11 @@ export default function Editor({ userId }: EditorProps) {
         isZen={isZen}
         onToggleZen={() => setIsZen((v) => !v)}
         onDownloadMarkdown={handleDownloadMarkdown}
+        isPreview={isPreview}
+        onTogglePreview={() => void handleTogglePreview()}
+        isLocked={isLocked}
+        onToggleLock={() => void handleToggleLock()}
+        onOpenHistory={userId !== "guest" ? () => void handleOpenHistory() : undefined}
       />
     </div>
   );
