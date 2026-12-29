@@ -219,6 +219,30 @@ export function ShareCardModal({
     }
   };
 
+  const handleStopSharing = async () => {
+    if (isGuest || !postId || !shareSlug) return;
+    try {
+      setIsSharingLink(true);
+      setLinkError("");
+      const res = await fetch("/api/posts", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: postId, share: false }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || "Could not stop sharing.");
+      }
+      setShareSlug(null);
+      setCopiedLink(false);
+      onShareSlugChange?.(postId, null);
+    } catch (err: any) {
+      setLinkError(err?.message || "Failed to stop sharing.");
+    } finally {
+      setIsSharingLink(false);
+    }
+  };
+
   const currentTheme = THEMES[theme];
 
   return (
@@ -324,24 +348,36 @@ export function ShareCardModal({
 
           {/* Actions */}
           <div className="flex items-center justify-between gap-2 pt-3 border-t border-zinc-800/80">
-            <button
-              type="button"
-              onClick={() => void handleCopyLink()}
-              disabled={isSharingLink}
-              className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800 rounded-lg transition-colors cursor-pointer bg-transparent border border-zinc-800 disabled:opacity-50"
-            >
-              {copiedLink ? (
-                <>
-                  <Check className="w-3.5 h-3.5 text-emerald-400" />
-                  Link copied
-                </>
-              ) : (
-                <>
-                  <Link2 className="w-3.5 h-3.5" />
-                  {isSharingLink ? "Creating…" : "Copy link"}
-                </>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleCopyLink()}
+                disabled={isSharingLink}
+                className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800 rounded-lg transition-colors cursor-pointer bg-transparent border border-zinc-800 disabled:opacity-50"
+              >
+                {copiedLink ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                    Link copied
+                  </>
+                ) : (
+                  <>
+                    <Link2 className="w-3.5 h-3.5" />
+                    {isSharingLink ? "Working…" : "Copy link"}
+                  </>
+                )}
+              </button>
+              {!isGuest && shareSlug && (
+                <button
+                  type="button"
+                  onClick={() => void handleStopSharing()}
+                  disabled={isSharingLink}
+                  className="text-xs text-zinc-500 hover:text-zinc-200 transition-colors cursor-pointer bg-transparent border-0 p-1 disabled:opacity-50"
+                >
+                  Stop sharing
+                </button>
               )}
-            </button>
+            </div>
 
             <div className="flex items-center gap-2">
               <button

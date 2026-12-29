@@ -2,7 +2,10 @@
 import Layout from '../../layouts/Layout.astro';
 import { neon } from '@neondatabase/serverless';
 import { HomeToolbar } from '../../components/HomeToolbar';
-import { getSessionUser } from '../../lib/auth';
+import { PostShareButton } from '../../components/PostShareButton';
+import { LockedNoteView } from '../../components/LockedNoteView';
+import { getSessionUser, initAuthTables } from '../../lib/auth';
+import { isEncryptedContent } from '../../lib/crypto';
 
 export const prerender = false;
 
@@ -13,22 +16,23 @@ if (!user) {
 }
 
 const { id } = Astro.params;
+await initAuthTables();
 const sql = neon(import.meta.env.DATABASE_URL);
 
 // Fetch post from Neon database, scoped to owner
 const postResult = await sql`
   SELECT * FROM posts
-  WHERE id = ${id} AND user_id = ${user.id}
+  WHERE id = ${id} AND user_id = ${user.id} AND deleted_at IS NULL
   LIMIT 1;
 `;
 const post = postResult[0];
 
-// Fetch ALL user posts for the Dynamic Island
+// Fetch active user posts for the Dynamic Island / Command Palette
 const allPosts = await sql`
-  SELECT id, title, created_at
+  SELECT id, title, created_at, updated_at
   FROM posts
-  WHERE user_id = ${user.id}
-  ORDER BY created_at DESC;
+  WHERE user_id = ${user.id} AND deleted_at IS NULL
+  ORDER BY pinned DESC, COALESCE(updated_at, created_at) DESC;
 `;
 
 if (!post) {
@@ -38,22 +42,45 @@ if (!post) {
 // Convert markdown to HTML on the server and sanitize before rendering
 import { marked } from 'marked';
 import { sanitizeHtml } from '../../lib/sanitize';
-const htmlContent = sanitizeHtml(await marked.parse(post.content));
-const rawText = post.content ? post.content.replace(/<[^>]*>?/gm, '').trim() : '';
+const isLocked = isEncryptedContent(post.content || '');
+const htmlContent = isLocked
+  ? ''
+  : sanitizeHtml(
+      await marked.parse(post.content || '', { breaks: true, gfm: true })
+    );
+const rawText = !isLocked && post.content
+  ? post.content.replace(/<[^>]*>?/gm, '').replace(/&nbsp;/gi, ' ').trim()
+  : '';
 const wordCount = rawText ? rawText.split(/\s+/).length : 0;
 const readTime = Math.max(1, Math.ceil(wordCount / 200));
 ---
 
 <Layout posts={allPosts}>
   <main class="max-w-[37em]" style="margin: 6rem auto; padding: 2rem 1.25rem;">
-    <div style="margin-bottom: 2rem; display: flex; justify-content: space-between; align-items: center;">
+    <div style="margin-bottom: 2rem; display: flex; justify-content: space-between; align-items: center; gap: 1rem;">
       <div class="flex items-center gap-3">
-        <a href="/" style="text-decoration: none; padding: 0.5rem 0; color: var(--color-muted-foreground); font-family: var(--font-geist); font-size: 0.85rem; font-weight: 500; display: flex; align-items: center;">&larr; Back home</a>
-        <span class="text-zinc-500 font-mono text-xs">• {wordCount} words ({readTime} min read)</span>
+        <a href="/" style="text-decoration: none; padding: 0.5rem 0; color: var(--color-muted-foreground); font-family: var(--font-inter); font-size: 0.85rem; font-weight: 500; display: flex; align-items: center;">&larr; Back home</a>
+        <span class="text-zinc-500 font-mono text-xs">
+          {isLocked ? '• Locked' : `• ${wordCount} words (${readTime} min read)`}
+        </span>
       </div>
-      <a href={`/create?id=${id}`} style="text-decoration: none; padding: 0.5rem 1rem; background-color: var(--color-foreground); color: var(--color-background); border-radius: 9999px; font-size: 0.85rem; font-weight: 500; transition: opacity 0.2s; font-family: var(--font-geist);" onmouseover="this.style.opacity=0.8" onmouseout="this.style.opacity=1">Edit</a>
+      <div class="flex items-center gap-2">
+        <PostShareButton
+          client:load
+          postId={String(id)}
+          title={post.title || ''}
+          content={post.content || ''}
+          author={user.email.split('@')[0]}
+          shareSlug={post.share_slug ?? null}
+        />
+        <a href={`/create?id=${id}`} style="text-decoration: none; padding: 0.45rem 1rem; background-color: var(--color-foreground); color: var(--color-background); border-radius: 9999px; font-size: 0.85rem; font-weight: 500; transition: opacity 0.2s; font-family: var(--font-inter);" onmouseover="this.style.opacity=0.8" onmouseout="this.style.opacity=1">Edit</a>
+      </div>
     </div>
-    <div class="typeset typeset-article max-w-[37em]" set:html={htmlContent}></div>
+    {isLocked ? (
+      <LockedNoteView client:load encryptedContent={post.content} />
+    ) : (
+      <div class="typeset typeset-article max-w-[37em]" set:html={htmlContent}></div>
+    )}
   </main>
-  <HomeToolbar neonAuthUrl={import.meta.env.NEON_AUTH_BASE_URL} initialUser={{ id: user.id, email: user.email }} client:load />
+  <HomeToolbar neonAuthUrl={import.meta.env.NEON_AUTH_BASE_URL || process.env.NEON_AUTH_BASE_URL} initialUser={{ id: user.id, email: user.email }} client:load />
 </Layout>
