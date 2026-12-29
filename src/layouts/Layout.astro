@@ -5,7 +5,11 @@ import { DynamicIsland } from '../components/DynamicIsland';
 import { CommandPalette } from '../components/CommandPalette';
 import { ClientRouter } from 'astro:transitions';
 
-const { posts = null } = Astro.props;
+const {
+	posts = null,
+	title = 'unmindful',
+	description = 'write your random thought',
+} = Astro.props;
 ---
 <!doctype html>
 <html lang="en" class="dark">
@@ -19,21 +23,37 @@ const { posts = null } = Astro.props;
 		<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 		<link rel="icon" href="/favicon.ico" />
 		<meta name="generator" content={Astro.generator} />
-		<title>unmindful</title>
+		<title>{title}</title>
+		<meta name="description" content={description} />
+		<meta property="og:title" content={title} />
+		<meta property="og:description" content={description} />
+		<meta property="og:type" content="article" />
+		<meta name="twitter:card" content="summary" />
+		<meta name="twitter:title" content={title} />
+		<meta name="twitter:description" content={description} />
 		<link rel="manifest" href="/manifest.webmanifest" />
 		<meta name="theme-color" content="#09090b" />
 		<link rel="apple-touch-icon" href="/pwa-192x192.png" />
 		<script is:inline>
-			const applyTheme = () => {
+			const applyPreferences = () => {
 				const theme = localStorage.getItem('theme') || 'dark';
 				if (theme === 'light') {
 					document.documentElement.classList.remove('dark');
 				} else {
 					document.documentElement.classList.add('dark');
 				}
+				const spacing = localStorage.getItem('editor_line_spacing') || 'compact';
+				const vars =
+					spacing === 'relaxed'
+						? ['1.75', '0.9em']
+						: spacing === 'normal'
+							? ['1.55', '0.4em']
+							: ['1.32', '0'];
+				document.documentElement.style.setProperty('--editor-leading', vars[0]);
+				document.documentElement.style.setProperty('--editor-p-gap', vars[1]);
 			};
-			applyTheme();
-			document.addEventListener('astro:after-swap', applyTheme);
+			applyPreferences();
+			document.addEventListener('astro:after-swap', applyPreferences);
 		</script>
 		<script>
 			// Desktop (Tauri) shell: the Rust side sets this flag via an
@@ -46,9 +66,9 @@ const { posts = null } = Astro.props;
 		<script>
 			if ('serviceWorker' in navigator) {
 				window.addEventListener('load', () => {
-					navigator.serviceWorker.register('/dev-sw.js?dev-sw', { type: 'module' }).catch(() => {
-						navigator.serviceWorker.register('/sw.js').catch(console.error);
-					});
+					const swUrl = import.meta.env.DEV ? '/dev-sw.js?dev-sw' : '/sw.js';
+					const swOptions = import.meta.env.DEV ? { type: 'module' as const } : undefined;
+					navigator.serviceWorker.register(swUrl, swOptions).catch(console.error);
 				});
 			}
 		</script>

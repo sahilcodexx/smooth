@@ -57,6 +57,19 @@ export async function initAuthTables() {
     await sql`
       ALTER TABLE posts ADD COLUMN IF NOT EXISTS share_slug TEXT UNIQUE;
     `;
+    await sql`
+      CREATE TABLE IF NOT EXISTS post_versions (
+        id TEXT PRIMARY KEY,
+        post_id TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      );
+    `;
+    await sql`
+      CREATE INDEX IF NOT EXISTS idx_post_versions_post_created ON post_versions (post_id, created_at DESC);
+    `;
   } catch (err) {
     console.error("Error adding columns to posts table:", err);
   }
@@ -291,28 +304,49 @@ export async function resolveNeonSession(
     import.meta.env.NEON_AUTH_BASE_URL || process.env.NEON_AUTH_BASE_URL;
   if (!authUrl) return null;
 
-  try {
-    const url = new URL(`${authUrl}/get-session`);
-    if (verifier) url.searchParams.set("neon_auth_session_verifier", verifier);
-
-    const headers: Record<string, string> = {
-      Accept: "application/json",
-    };
-    if (sessionToken) {
-      headers.Authorization = `Bearer ${sessionToken}`;
-    }
-    if (cookieHeader) {
-      headers.Cookie = cookieHeader;
-    }
-
-    const res = await fetch(url.toString(), { headers });
+  const extractUser = async (res: Response) => {
     if (!res.ok) return null;
-
-    const data = await res.json();
+    const data = await res.json().catch(() => null);
     const user = data?.user ?? data?.data?.user;
     if (user?.email && user?.id) {
-      return { id: user.id, email: user.email };
+      return { id: user.id as string, email: user.email as string };
     }
+    return null;
+  };
+
+  try {
+    const baseUrl = `${authUrl}/get-session`;
+
+    // 1) Try Bearer token + Better Auth session cookies (works with or without bearer plugin)
+    if (sessionToken) {
+      const bearerRes = await fetch(baseUrl, {
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${sessionToken}`,
+        },
+      });
+      const bearerUser = await extractUser(bearerRes);
+      if (bearerUser) return bearerUser;
+
+      const cookieRes = await fetch(baseUrl, {
+        headers: {
+          Accept: "application/json",
+          Cookie: `__Secure-better-auth.session_token=${encodeURIComponent(sessionToken)}; better-auth.session_token=${encodeURIComponent(sessionToken)}`,
+        },
+      });
+      const cookieUser = await extractUser(cookieRes);
+      if (cookieUser) return cookieUser;
+    }
+
+    // 2) Fallback: forward browser cookies + optional one-shot verifier
+    const url = new URL(baseUrl);
+    if (verifier) url.searchParams.set("neon_auth_session_verifier", verifier);
+
+    const headers: Record<string, string> = { Accept: "application/json" };
+    if (cookieHeader) headers.Cookie = cookieHeader;
+
+    const res = await fetch(url.toString(), { headers });
+    return await extractUser(res);
   } catch (err) {
     console.error("Error verifying Neon Auth session:", err);
   }

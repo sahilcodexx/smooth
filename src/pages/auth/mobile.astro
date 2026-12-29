@@ -126,7 +126,11 @@ export const prerender = false;
           lastBody = await res.text();
           const data = JSON.parse(lastBody || 'null');
           user = data?.user ?? data?.data?.user ?? null;
-          sessionToken = data?.session?.token ?? data?.data?.session?.token ?? null;
+          sessionToken =
+            data?.session?.token ??
+            data?.data?.session?.token ??
+            res.headers.get('set-auth-token') ??
+            null;
         } catch (err) {
           fail('Could not reach the auth service: ' + err);
           return;

@@ -182,10 +182,13 @@ export function AuthCard({ neonAuthUrl }: { neonAuthUrl?: string }) {
         }
 
         const data = await response.json();
-        // Better Auth returns { user, session } or null
+        // Better Auth returns { user, session } or null; also check set-auth-token header
         const user = data?.user ?? data?.data?.user;
         const sessionToken =
-          data?.session?.token ?? data?.data?.session?.token ?? null;
+          data?.session?.token ??
+          data?.data?.session?.token ??
+          response.headers.get("set-auth-token") ??
+          null;
         if (!user?.email || !user?.id) {
           if (oauthPending) {
             sessionStorage.removeItem("neon_oauth_pending");

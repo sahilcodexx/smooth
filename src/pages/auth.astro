@@ -3,7 +3,7 @@ import Layout from '../layouts/Layout.astro';
 import { AuthCard } from '../components/AuthCard';
 
 export const prerender = false;
-const neonAuthUrl = import.meta.env.NEON_AUTH_BASE_URL;
+const neonAuthUrl = import.meta.env.NEON_AUTH_BASE_URL || process.env.NEON_AUTH_BASE_URL;
 ---
 
 <Layout>
